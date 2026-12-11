@@ -88,7 +88,6 @@ export function BoughtTransitionModal({
   const [brand, setBrand] = useState("");
   const [size, setSize] = useState("");
   const [store, setStore] = useState("");
-  const [notes, setNotes] = useState("");
   const [markNeedCovered, setMarkNeedCovered] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
@@ -115,7 +114,6 @@ export function BoughtTransitionModal({
     setBrand("");
     setSize("");
     setStore("");
-    setNotes(reference.searchNotes ?? "");
     setMarkNeedCovered(Boolean(linkedNeed && !linkedNeed.isFulfilled));
     setSubmitting(false);
     setErrorMessage(null);
@@ -326,7 +324,7 @@ export function BoughtTransitionModal({
           brand,
           size,
           store,
-          notes,
+          notes: "",
         },
         fulfillNeedId:
           linkedNeed && !linkedNeed.isFulfilled && markNeedCovered
@@ -690,23 +688,6 @@ export function BoughtTransitionModal({
                     );
                   })}
                 </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="bought-notes"
-                  className="mb-1 block text-[11px] font-medium text-[#767676]"
-                >
-                  Notas adicionales
-                </label>
-                <textarea
-                  id="bought-notes"
-                  rows={2}
-                  maxLength={1000}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full resize-none rounded-[8px] border border-[#EAEAEA] bg-[#F5F5F5] px-3 py-2 text-[13px] text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                />
               </div>
 
               {linkedNeed && !linkedNeed.isFulfilled ? (

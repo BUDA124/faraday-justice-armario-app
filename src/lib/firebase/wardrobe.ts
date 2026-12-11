@@ -35,6 +35,7 @@ export interface CreateWardrobeItemInput {
   color?: string | null;
   brand?: string | null;
   size?: string | null;
+  purchasePrice?: number | null;
   notes?: string | null;
 }
 
@@ -81,8 +82,16 @@ export async function createWardrobeItemWithImage(
     color,
     brand,
     size,
+    purchasePrice,
     notes,
   } = input;
+
+  const safePrice =
+    purchasePrice !== null &&
+    purchasePrice !== undefined &&
+    Number.isFinite(purchasePrice)
+      ? Math.max(0, purchasePrice)
+      : null;
 
   if (isDemoMode) {
     const now = Date.now();
@@ -110,7 +119,7 @@ export async function createWardrobeItemWithImage(
       brand: cleanOptionalText(brand),
       size: cleanOptionalText(size),
       store: null,
-      purchasePrice: null,
+      purchasePrice: safePrice,
       notes: cleanOptionalText(notes),
       purchasedFromRefId: null,
       createdAt: now,
@@ -156,7 +165,7 @@ export async function createWardrobeItemWithImage(
     brand: cleanOptionalText(brand),
     size: cleanOptionalText(size),
     store: null,
-    purchasePrice: null,
+    purchasePrice: safePrice,
     notes: cleanOptionalText(notes),
     purchasedFromRefId: null,
     createdAt: serverTimestamp(),

@@ -37,7 +37,6 @@ export function GarmentDetailSheet({
   const [size, setSize] = useState("");
   const [store, setStore] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [notes, setNotes] = useState("");
 
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -59,7 +58,6 @@ export function GarmentDetailSheet({
         ? String(item.purchasePrice)
         : ""
     );
-    setNotes(item.notes ?? "");
     setConfirmingDelete(false);
     setSubmitting(false);
     setErrorMessage(null);
@@ -154,7 +152,7 @@ export function GarmentDetailSheet({
           parsedPrice !== null && Number.isFinite(parsedPrice)
             ? Math.max(0, parsedPrice)
             : null,
-        notes,
+        notes: null,
       });
       dialogRef.current?.close();
     } catch (err) {
@@ -441,7 +439,7 @@ export function GarmentDetailSheet({
                     htmlFor="detail-price"
                     className="mb-1 block text-[11px] font-medium text-[#767676]"
                   >
-                    Precio pagado
+                    Precio pagado (USD)
                   </label>
                   <input
                     id="detail-price"
@@ -455,24 +453,6 @@ export function GarmentDetailSheet({
                     className="tabular-nums w-full rounded-[8px] border border-[#EAEAEA] bg-[#F5F5F5] px-2.5 py-2 text-[13px] text-[#111111] placeholder:text-[#767676]/60 focus:border-[#111111] focus:bg-white focus:outline-none"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="detail-notes"
-                  className="mb-1 block text-[11px] font-medium text-[#767676]"
-                >
-                  Notas
-                </label>
-                <textarea
-                  id="detail-notes"
-                  rows={2}
-                  maxLength={1000}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Corte, tela, cuidados…"
-                  className="w-full resize-none rounded-[8px] border border-[#EAEAEA] bg-[#F5F5F5] px-3 py-2 text-[13px] text-[#111111] placeholder:text-[#767676]/60 focus:border-[#111111] focus:bg-white focus:outline-none"
-                />
               </div>
 
               {errorMessage ? (

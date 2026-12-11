@@ -32,7 +32,7 @@ export default function MainLayout({
   );
   const [processorSession, setProcessorSession] = useState<{
     target: QuickAddTarget;
-    file: File;
+    files: File[];
     preset: QuickAddPreset | null;
   } | null>(null);
 
@@ -54,10 +54,11 @@ export default function MainLayout({
     []
   );
 
-  const handleFileSelected = useCallback(
-    (target: QuickAddTarget, file: File) => {
+  const handleFilesSelected = useCallback(
+    (target: QuickAddTarget, files: File[]) => {
+      if (files.length === 0) return;
       setQuickAddOpen(false);
-      setProcessorSession({ target, file, preset: quickAddPreset });
+      setProcessorSession({ target, files, preset: quickAddPreset });
       setQuickAddPreset(null);
     },
     [quickAddPreset]
@@ -86,7 +87,7 @@ export default function MainLayout({
     <QuickAddContext.Provider value={{ openQuickAdd }}>
       <div className="min-h-screen bg-white text-[#111111]">
         <TopNav onOpenQuickAdd={() => openQuickAdd(null)} />
-        <main className="mx-auto max-w-7xl px-4 pb-24 pt-5 sm:px-6 md:pb-12 lg:px-8">
+        <main className="mx-auto max-w-7xl px-5 pb-24 pt-5 sm:px-6 md:pb-12 lg:px-8">
           {children}
         </main>
         <BottomNav onOpenQuickAdd={() => openQuickAdd(null)} />
@@ -97,13 +98,13 @@ export default function MainLayout({
             setQuickAddOpen(false);
             setQuickAddPreset(null);
           }}
-          onFileSelected={handleFileSelected}
+          onFilesSelected={handleFilesSelected}
         />
         {processorSession ? (
           <PhotoProcessorModal
             open={true}
             target={processorSession.target}
-            file={processorSession.file}
+            files={processorSession.files}
             preset={processorSession.preset}
             onClose={() => setProcessorSession(null)}
             onSaved={handleSaved}

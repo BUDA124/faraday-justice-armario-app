@@ -26,7 +26,7 @@ export function TopNav({ onOpenQuickAdd }: TopNavProps) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#EAEAEA] bg-white/95 pt-safe backdrop-blur-sm">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-5 sm:px-6 lg:px-8">
         <div className="flex items-center gap-8">
           <Link
             href="/armario"

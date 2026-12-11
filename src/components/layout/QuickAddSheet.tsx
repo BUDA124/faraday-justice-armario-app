@@ -10,14 +10,14 @@ interface QuickAddSheetProps {
   open: boolean;
   defaultTarget?: QuickAddTarget | null;
   onClose: () => void;
-  onFileSelected: (target: QuickAddTarget, file: File) => void;
+  onFilesSelected: (target: QuickAddTarget, files: File[]) => void;
 }
 
 export function QuickAddSheet({
   open,
   defaultTarget = null,
   onClose,
-  onFileSelected,
+  onFilesSelected,
 }: QuickAddSheetProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -71,12 +71,12 @@ export function QuickAddSheet({
   }, []);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!file || !selectedTarget) return;
+    if (files.length === 0 || !selectedTarget) return;
     const target = selectedTarget;
     dialogRef.current?.close();
-    onFileSelected(target, file);
+    onFilesSelected(target, files);
   };
 
   const targetLabel =
@@ -107,7 +107,7 @@ export function QuickAddSheet({
             </h2>
             <p className="mt-0.5 text-[13px] text-[#767676]">
               {targetLabel
-                ? "Toma una foto o elige una imagen de tu galería."
+                ? "Toma una foto o elige una o varias imágenes de tu galería."
                 : "Separa la ropa que ya tienes de tus futuras compras."}
             </p>
           </div>
@@ -204,6 +204,7 @@ export function QuickAddSheet({
               ref={galleryInputRef}
               type="file"
               accept="image/*"
+              multiple
               onChange={handleFileChange}
               className="sr-only"
             />

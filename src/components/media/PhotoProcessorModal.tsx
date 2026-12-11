@@ -31,7 +31,7 @@ import type { QuickAddPreset } from "@/components/layout/QuickAddContext";
 interface PhotoProcessorModalProps {
   open: boolean;
   target: QuickAddTarget;
-  file: File | null;
+  files: File[];
   preset?: QuickAddPreset | null;
   onClose: () => void;
   onSaved?: (target: QuickAddTarget) => void;
@@ -40,7 +40,7 @@ interface PhotoProcessorModalProps {
 export function PhotoProcessorModal({
   open,
   target,
-  file,
+  files,
   preset = null,
   onClose,
   onSaved,
@@ -50,7 +50,12 @@ export function PhotoProcessorModal({
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const bgAbortRef = useRef<AbortController | null>(null);
 
-  const [activeFile, setActiveFile] = useState<File | null>(file);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [overrideFile, setOverrideFile] = useState<File | null>(null);
+  const activeFile = overrideFile ?? files[queueIndex] ?? null;
+  const totalInQueue = files.length;
+  const hasMoreInQueue = queueIndex + 1 < totalInQueue;
+
   const [removeBg, setRemoveBg] = useState<boolean>(target === "armario");
   const [preScaledBlob, setPreScaledBlob] = useState<Blob | null>(null);
   const [originalEncoded, setOriginalEncoded] =
@@ -74,6 +79,7 @@ export function PhotoProcessorModal({
   const [color, setColor] = useState("");
   const [brand, setBrand] = useState("");
   const [size, setSize] = useState("");
+  const [purchasePrice, setPurchasePrice] = useState("");
   const [estimatedBudget, setEstimatedBudget] = useState("");
   const [priority, setPriority] = useState<PriorityLevel>("media");
   const [searchNotes, setSearchNotes] = useState("");
@@ -93,7 +99,7 @@ export function PhotoProcessorModal({
     });
   }, [open, target, user?.uid, isDemoMode]);
 
-  // Sync open file & reset form when a new session opens
+  // Sync open files & reset form when a new session opens
   useEffect(() => {
     if (!open) return;
     const initCat = preset?.category ?? "superiores";
@@ -101,7 +107,8 @@ export function PhotoProcessorModal({
       getCategoryById(initCat)?.subcategories[0]?.id ?? "camisetas";
     const initSub = preset?.subcategory || fallbackSub;
 
-    setActiveFile(file);
+    setQueueIndex(0);
+    setOverrideFile(null);
     setRemoveBg(target === "armario");
     setCategory(initCat);
     setSubcategory(initSub);
@@ -109,6 +116,7 @@ export function PhotoProcessorModal({
     setColor("");
     setBrand("");
     setSize("");
+    setPurchasePrice("");
     setEstimatedBudget("");
     setPriority(preset?.priority ?? "media");
     setSearchNotes("");
@@ -119,7 +127,7 @@ export function PhotoProcessorModal({
     if (target === "armario") {
       prewarmBgRemoval();
     }
-  }, [open, file, target, preset]);
+  }, [open, files, target, preset]);
 
   // Open/close native <dialog>
   useEffect(() => {
@@ -298,8 +306,39 @@ export function PhotoProcessorModal({
     const nextFile = event.target.files?.[0];
     if (!nextFile) return;
     setQueuedSave(false);
-    setActiveFile(nextFile);
+    setOverrideFile(nextFile);
     event.target.value = "";
+  };
+
+  const advanceQueueOrClose = (savedAtLeastOne: boolean) => {
+    if (hasMoreInQueue) {
+      bgAbortRef.current?.abort();
+      setQueueIndex((prev) => prev + 1);
+      setOverrideFile(null);
+      setRemoveBg(target === "armario");
+      setOccasions([]);
+      setColor("");
+      setBrand("");
+      setSize("");
+      setPurchasePrice("");
+      setEstimatedBudget("");
+      setSearchNotes("");
+      setErrorMessage(null);
+      setFallbackWarning(null);
+      setQueuedSave(false);
+      dialogRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
+    if (savedAtLeastOne) {
+      onSaved?.(target);
+    }
+    dialogRef.current?.close();
+  };
+
+  const handleSkipCurrent = () => {
+    if (saving) return;
+    advanceQueueOrClose(false);
   };
 
   const saveItem = async (imageToSave: EncodedWebPImage) => {
@@ -308,6 +347,12 @@ export function PhotoProcessorModal({
 
     try {
       if (target === "armario") {
+        const parsedPrice =
+          purchasePrice.trim() === "" ? null : Number(purchasePrice);
+        const safePrice =
+          parsedPrice !== null && Number.isFinite(parsedPrice)
+            ? Math.max(0, parsedPrice)
+            : null;
         await createWardrobeItemWithImage({
           uid: user?.uid ?? null,
           isDemoMode,
@@ -318,6 +363,7 @@ export function PhotoProcessorModal({
           color,
           brand,
           size,
+          purchasePrice: safePrice,
         });
       } else {
         const numericBudget =
@@ -334,8 +380,7 @@ export function PhotoProcessorModal({
           needId: selectedNeedId,
         });
       }
-      onSaved?.(target);
-      dialogRef.current?.close();
+      advanceQueueOrClose(true);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
@@ -409,14 +454,21 @@ export function PhotoProcessorModal({
       <form onSubmit={handleSubmit} className="p-5 pb-safe md:p-6">
         <div className="mb-4 flex items-start justify-between gap-3 border-b border-[#EAEAEA] pb-3">
           <div>
-            <h2
-              id="photo-processor-title"
-              className="text-[16px] font-semibold text-[#111111]"
-            >
-              {target === "armario"
-                ? "Nueva prenda en Mi Armario"
-                : "Nueva referencia en Compras"}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="photo-processor-title"
+                className="text-[16px] font-semibold text-[#111111]"
+              >
+                {target === "armario"
+                  ? "Nueva prenda en Mi Armario"
+                  : "Nueva referencia en Compras"}
+              </h2>
+              {totalInQueue > 1 ? (
+                <span className="tabular-nums rounded-full border border-[#EAEAEA] bg-[#F5F5F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#111111]">
+                  Foto {queueIndex + 1} de {totalInQueue}
+                </span>
+              ) : null}
+            </div>
             <p className="mt-0.5 text-[12px] text-[#767676]">
               Optimización automática a WebP (máx. 800 px) con sincronización
               offline.
@@ -625,7 +677,7 @@ export function PhotoProcessorModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label
                       htmlFor="garment-color"
@@ -672,6 +724,25 @@ export function PhotoProcessorModal({
                       onChange={(e) => setSize(e.target.value)}
                       placeholder="M / 32"
                       className="w-full rounded-[8px] border border-[#EAEAEA] bg-[#F5F5F5] px-2.5 py-2 text-[13px] text-[#111111] placeholder:text-[#767676]/60 focus:border-[#111111] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="garment-price"
+                      className="mb-1 block text-[11px] font-medium text-[#767676]"
+                    >
+                      Precio (USD)
+                    </label>
+                    <input
+                      id="garment-price"
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      value={purchasePrice}
+                      onChange={(e) => setPurchasePrice(e.target.value)}
+                      placeholder="0"
+                      className="tabular-nums w-full rounded-[8px] border border-[#EAEAEA] bg-[#F5F5F5] px-2.5 py-2 text-[13px] text-[#111111] placeholder:text-[#767676]/60 focus:border-[#111111] focus:bg-white focus:outline-none"
                     />
                   </div>
                 </div>
@@ -796,14 +867,25 @@ export function PhotoProcessorModal({
             ) : null}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#EAEAEA] pt-3">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => dialogRef.current?.close()}
-                className="rounded-full border border-[#EAEAEA] bg-white px-4 py-2 text-[13px] font-medium text-[#767676] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] disabled:opacity-40"
-              >
-                Cancelar
-              </button>
+              {totalInQueue > 1 ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSkipCurrent}
+                  className="mr-auto rounded-full border border-[#EAEAEA] bg-white px-3.5 py-2 text-[13px] font-medium text-[#767676] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] disabled:opacity-40"
+                >
+                  Omitir
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => dialogRef.current?.close()}
+                  className="rounded-full border border-[#EAEAEA] bg-white px-4 py-2 text-[13px] font-medium text-[#767676] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] disabled:opacity-40"
+                >
+                  Cancelar
+                </button>
+              )}
               {isCutoutPending && originalEncoded && !saving ? (
                 <button
                   type="button"
@@ -824,9 +906,11 @@ export function PhotoProcessorModal({
                     ? "Terminando recorte y guardando…"
                     : processingState === "scaling"
                       ? "Preparando foto…"
-                      : target === "armario"
-                        ? "Guardar en Mi Armario"
-                        : "Guardar en Compras"}
+                      : hasMoreInQueue
+                        ? "Guardar y siguiente"
+                        : target === "armario"
+                          ? "Guardar en Mi Armario"
+                          : "Guardar en Compras"}
               </button>
             </div>
           </div>

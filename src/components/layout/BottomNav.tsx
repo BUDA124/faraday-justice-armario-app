@@ -16,55 +16,48 @@ export function BottomNav({ onOpenQuickAdd }: BottomNavProps) {
   const isPlanificador = pathname.startsWith("/planificador");
   const isCompras = pathname.startsWith("/compras");
 
+  const tabClass = (active: boolean) =>
+    `flex h-12 flex-col items-center justify-center gap-0.5 rounded-[10px] px-1 text-[11px] leading-tight transition-colors ${
+      active
+        ? "bg-[#F5F5F5] font-semibold text-[#111111]"
+        : "font-medium text-[#767676] hover:bg-[#F5F5F5]/60 hover:text-[#111111]"
+    }`;
+
   return (
     <nav
       aria-label="Navegación principal móvil"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-[#EAEAEA] bg-white/95 backdrop-blur-sm pb-safe md:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-[#EAEAEA] bg-white/95 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] backdrop-blur-sm md:hidden"
     >
-      <div className="mx-auto grid h-16 max-w-md grid-cols-4 items-center px-2">
-        <Link
-          href="/armario"
-          className={`flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
-            isArmario ? "text-[#111111]" : "text-[#767676]"
-          }`}
-        >
-          <Shirt className="h-5 w-5" strokeWidth={isArmario ? 2 : 1.5} />
-          <span>Mi Armario</span>
+      <div className="mx-auto grid w-full max-w-lg grid-cols-4 gap-2">
+        <Link href="/armario" className={tabClass(isArmario)}>
+          <Shirt className="h-[18px] w-[18px] shrink-0" strokeWidth={isArmario ? 2 : 1.6} />
+          <span className="max-w-full truncate">Mi Armario</span>
         </Link>
 
-        <Link
-          href="/planificador"
-          className={`flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
-            isPlanificador ? "text-[#111111]" : "text-[#767676]"
-          }`}
-        >
+        <Link href="/planificador" className={tabClass(isPlanificador)}>
           <CalendarDays
-            className="h-5 w-5"
-            strokeWidth={isPlanificador ? 2 : 1.5}
+            className="h-[18px] w-[18px] shrink-0"
+            strokeWidth={isPlanificador ? 2 : 1.6}
           />
-          <span>Planificador</span>
+          <span className="max-w-full truncate">Planificador</span>
         </Link>
 
-        <div className="flex items-center justify-center">
-          <button
-            type="button"
-            onClick={onOpenQuickAdd}
-            aria-label="Agregar prenda o referencia de compra"
-            className="flex h-11 w-11 items-center justify-center rounded-full bg-[#111111] text-white transition-transform active:scale-95"
-          >
-            <Plus className="h-5 w-5" strokeWidth={2} />
-          </button>
-        </div>
+        <Link href="/compras" className={tabClass(isCompras)}>
+          <ShoppingBag
+            className="h-[18px] w-[18px] shrink-0"
+            strokeWidth={isCompras ? 2 : 1.6}
+          />
+          <span className="max-w-full truncate">Compras</span>
+        </Link>
 
-        <Link
-          href="/compras"
-          className={`flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors ${
-            isCompras ? "text-[#111111]" : "text-[#767676]"
-          }`}
+        <button
+          type="button"
+          onClick={onOpenQuickAdd}
+          aria-label="Agregar prenda o referencia de compra"
+          className="flex h-12 items-center justify-center rounded-[10px] bg-[#111111] text-white transition-transform active:scale-[0.97]"
         >
-          <ShoppingBag className="h-5 w-5" strokeWidth={isCompras ? 2 : 1.5} />
-          <span>Compras</span>
-        </Link>
+          <Plus className="h-5 w-5" strokeWidth={2.25} />
+        </button>
       </div>
     </nav>
   );
