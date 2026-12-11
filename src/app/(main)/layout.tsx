@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
 import { TopNav } from "@/components/layout/TopNav";
 import { BottomNav } from "@/components/layout/BottomNav";
+import { PhotoProcessorModal } from "@/components/media/PhotoProcessorModal";
 import {
   QuickAddSheet,
   type QuickAddTarget,
@@ -14,14 +14,6 @@ import {
   QuickAddContext,
   type QuickAddPreset,
 } from "@/components/layout/QuickAddContext";
-
-const PhotoProcessorModal = dynamic(
-  () =>
-    import("@/components/media/PhotoProcessorModal").then(
-      (mod) => mod.PhotoProcessorModal
-    ),
-  { ssr: false }
-);
 
 export default function MainLayout({
   children,

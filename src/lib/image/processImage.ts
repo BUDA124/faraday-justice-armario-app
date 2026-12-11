@@ -5,6 +5,20 @@ export interface EncodedWebPImage {
   sizeBytes: number;
 }
 
+type DecodedDrawable =
+  | {
+      drawable: ImageBitmap;
+      width: number;
+      height: number;
+      dispose: () => void;
+    }
+  | {
+      drawable: HTMLImageElement;
+      width: number;
+      height: number;
+      dispose: () => void;
+    };
+
 function loadImageElement(source: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(source);
@@ -19,6 +33,30 @@ function loadImageElement(source: Blob): Promise<HTMLImageElement> {
     };
     img.src = objectUrl;
   });
+}
+
+async function decodeImage(source: Blob): Promise<DecodedDrawable> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(source);
+      return {
+        drawable: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        dispose: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback to HTMLImageElement for formats not supported by createImageBitmap
+    }
+  }
+
+  const img = await loadImageElement(source);
+  return {
+    drawable: img,
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    dispose: () => {},
+  };
 }
 
 function computeTargetDimensions(
@@ -77,16 +115,16 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * Downscales an input photo on a canvas before AI inference to protect mobile RAM.
+ * Downscales an input photo off the DOM before AI inference to protect mobile RAM and speed.
  */
 export async function downscaleImageToBlob(
   source: File | Blob,
-  maxDimension = 1024
+  maxDimension = 768
 ): Promise<{ blob: Blob; width: number; height: number }> {
-  const img = await loadImageElement(source);
+  const decoded = await decodeImage(source);
   const { width, height } = computeTargetDimensions(
-    img.naturalWidth || img.width,
-    img.naturalHeight || img.height,
+    decoded.width,
+    decoded.height,
     maxDimension
   );
 
@@ -102,25 +140,31 @@ export async function downscaleImageToBlob(
     ctx.clearRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, width, height);
+    ctx.drawImage(decoded.drawable, 0, 0, width, height);
 
-    const blob = await canvasToBlob(canvas, "image/png");
+    let blob: Blob;
+    try {
+      blob = await canvasToBlob(canvas, "image/webp", 0.92);
+    } catch {
+      blob = await canvasToBlob(canvas, "image/png");
+    }
     return { blob, width, height };
   } finally {
+    decoded.dispose();
     canvas.width = 0;
     canvas.height = 0;
   }
 }
 
 async function renderWebPAtDimension(
-  img: HTMLImageElement,
+  decoded: DecodedDrawable,
   maxDimension: number,
   qualities: number[],
   targetMaxBytes: number
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const { width, height } = computeTargetDimensions(
-    img.naturalWidth || img.width,
-    img.naturalHeight || img.height,
+    decoded.width,
+    decoded.height,
     maxDimension
   );
 
@@ -136,7 +180,7 @@ async function renderWebPAtDimension(
     ctx.clearRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, width, height);
+    ctx.drawImage(decoded.drawable, 0, 0, width, height);
 
     let lastBlob: Blob | null = null;
     for (const quality of qualities) {
@@ -165,40 +209,44 @@ export async function encodeCatalogWebP(
   source: Blob | File,
   maxDimension = 800
 ): Promise<EncodedWebPImage> {
-  const img = await loadImageElement(source);
+  const decoded = await decodeImage(source);
 
-  let result = await renderWebPAtDimension(
-    img,
-    maxDimension,
-    [0.82, 0.72, 0.62],
-    180_000
-  );
-
-  if (result.blob.size > 240_000) {
-    result = await renderWebPAtDimension(
-      img,
-      Math.min(640, maxDimension),
-      [0.62, 0.52],
-      240_000
+  try {
+    let result = await renderWebPAtDimension(
+      decoded,
+      maxDimension,
+      [0.82, 0.72, 0.62],
+      180_000
     );
-  }
 
-  const dataUrl = await blobToDataUrl(result.blob);
-  if (!dataUrl.startsWith("data:image/webp;base64,")) {
-    throw new Error(
-      "Tu navegador no soporta codificación WebP. Prueba con Chrome, Edge o Safari reciente."
-    );
-  }
-  if (dataUrl.length >= 390_000) {
-    throw new Error(
-      "La imagen es demasiado compleja para el límite de Firestore incluso tras comprimirla."
-    );
-  }
+    if (result.blob.size > 240_000) {
+      result = await renderWebPAtDimension(
+        decoded,
+        Math.min(640, maxDimension),
+        [0.62, 0.52],
+        240_000
+      );
+    }
 
-  return {
-    dataUrl,
-    width: Math.round(result.width),
-    height: Math.round(result.height),
-    sizeBytes: Math.round(result.blob.size),
-  };
+    const dataUrl = await blobToDataUrl(result.blob);
+    if (!dataUrl.startsWith("data:image/webp;base64,")) {
+      throw new Error(
+        "Tu navegador no soporta codificación WebP. Prueba con Chrome, Edge o Safari reciente."
+      );
+    }
+    if (dataUrl.length >= 390_000) {
+      throw new Error(
+        "La imagen es demasiado compleja para el límite de Firestore incluso tras comprimirla."
+      );
+    }
+
+    return {
+      dataUrl,
+      width: Math.round(result.width),
+      height: Math.round(result.height),
+      sizeBytes: Math.round(result.blob.size),
+    };
+  } finally {
+    decoded.dispose();
+  }
 }

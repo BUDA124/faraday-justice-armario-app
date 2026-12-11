@@ -183,7 +183,11 @@ export function BoughtTransitionModal({
 
     (async () => {
       try {
-        const scaled = await downscaleImageToBlob(newFile, 1024);
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve())
+        );
+        if (cancelled) return;
+        const scaled = await downscaleImageToBlob(newFile, 768);
         if (cancelled) return;
         setPreScaledBlob(scaled.blob);
         const encoded = await encodeCatalogWebP(scaled.blob, 800);
@@ -207,20 +211,24 @@ export function BoughtTransitionModal({
     };
   }, [newFile]);
 
-  // Automatic background removal on replacement photo
+  // Automatic background removal on replacement photo (in Web Worker)
   useEffect(() => {
     if (!newFile || !removeBg || !preScaledBlob || cutoutEncoded) return;
 
     let cancelled = false;
+    const abortController = new AbortController();
     setProcessingState("cutting");
     setErrorMessage(null);
 
     (async () => {
       try {
-        const removal = await removeGarmentBackground(preScaledBlob, (p) => {
-          if (!cancelled) setProgress(p);
+        const removal = await removeGarmentBackground(preScaledBlob, {
+          signal: abortController.signal,
+          onProgress: (p) => {
+            if (!cancelled) setProgress(p);
+          },
         });
-        if (cancelled) return;
+        if (cancelled || removal.cancelled) return;
 
         if (removal.fallbackWarning) {
           setFallbackWarning(removal.fallbackWarning);
@@ -233,7 +241,7 @@ export function BoughtTransitionModal({
         if (cancelled) return;
         setCutoutEncoded(encoded);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !abortController.signal.aborted) {
           setFallbackWarning(
             err instanceof Error
               ? err.message
@@ -251,6 +259,7 @@ export function BoughtTransitionModal({
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [newFile, removeBg, preScaledBlob, cutoutEncoded]);
 
@@ -736,7 +745,11 @@ export function BoughtTransitionModal({
                   disabled={!canConfirm}
                   className="rounded-full bg-[#2B9A66] px-5 py-2 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {submitting ? "Moviendo…" : "Confirmar y pasar al Armario"}
+                  {submitting
+                    ? "Moviendo…"
+                    : isProcessingReplacement
+                      ? "Procesando foto…"
+                      : "Confirmar y pasar al Armario"}
                 </button>
               </div>
             </div>

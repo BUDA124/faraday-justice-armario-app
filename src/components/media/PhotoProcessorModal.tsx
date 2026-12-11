@@ -47,6 +47,7 @@ export function PhotoProcessorModal({
   const { user, isDemoMode } = useAuth();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const bgAbortRef = useRef<AbortController | null>(null);
 
   const [activeFile, setActiveFile] = useState<File | null>(file);
   const [removeBg, setRemoveBg] = useState<boolean>(target === "armario");
@@ -171,7 +172,13 @@ export function PhotoProcessorModal({
 
     (async () => {
       try {
-        const scaled = await downscaleImageToBlob(activeFile, 1024);
+        // Yield a frame so the modal and form fields paint immediately on mobile
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve())
+        );
+        if (cancelled) return;
+
+        const scaled = await downscaleImageToBlob(activeFile, 768);
         if (cancelled) return;
         setPreScaledBlob(scaled.blob);
 
@@ -198,20 +205,25 @@ export function PhotoProcessorModal({
     };
   }, [open, activeFile]);
 
-  // Step B: Run on-device background removal lazily when removeBg is active
+  // Step B: Run on-device background removal in a Web Worker when removeBg is active
   useEffect(() => {
     if (!open || !removeBg || !preScaledBlob || cutoutEncoded) return;
 
     let cancelled = false;
+    const abortController = new AbortController();
+    bgAbortRef.current = abortController;
     setProcessingState("cutting");
     setErrorMessage(null);
 
     (async () => {
       try {
-        const removal = await removeGarmentBackground(preScaledBlob, (p) => {
-          if (!cancelled) setProgress(p);
+        const removal = await removeGarmentBackground(preScaledBlob, {
+          signal: abortController.signal,
+          onProgress: (p) => {
+            if (!cancelled) setProgress(p);
+          },
         });
-        if (cancelled) return;
+        if (cancelled || removal.cancelled) return;
 
         if (removal.fallbackWarning) {
           setFallbackWarning(removal.fallbackWarning);
@@ -224,7 +236,7 @@ export function PhotoProcessorModal({
         if (cancelled) return;
         setCutoutEncoded(webp);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !abortController.signal.aborted) {
           setFallbackWarning(
             err instanceof Error
               ? err.message
@@ -233,6 +245,9 @@ export function PhotoProcessorModal({
           setRemoveBg(false);
         }
       } finally {
+        if (bgAbortRef.current === abortController) {
+          bgAbortRef.current = null;
+        }
         if (!cancelled) {
           setProcessingState("idle");
           setProgress(null);
@@ -242,6 +257,7 @@ export function PhotoProcessorModal({
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [open, removeBg, preScaledBlob, cutoutEncoded]);
 
@@ -279,10 +295,7 @@ export function PhotoProcessorModal({
     event.target.value = "";
   };
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!activePreview || !canSave) return;
-
+  const saveItem = async (imageToSave: EncodedWebPImage) => {
     setSaving(true);
     setErrorMessage(null);
 
@@ -291,7 +304,7 @@ export function PhotoProcessorModal({
         await createWardrobeItemWithImage({
           uid: user?.uid ?? null,
           isDemoMode,
-          image: activePreview,
+          image: imageToSave,
           category,
           subcategory,
           occasions,
@@ -305,7 +318,7 @@ export function PhotoProcessorModal({
         await createShoppingReferenceWithImage({
           uid: user?.uid ?? null,
           isDemoMode,
-          image: activePreview,
+          image: imageToSave,
           category,
           subcategory,
           estimatedBudget: Number.isNaN(numericBudget) ? 0 : numericBudget,
@@ -325,6 +338,21 @@ export function PhotoProcessorModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activePreview || !canSave) return;
+    await saveItem(activePreview);
+  };
+
+  const handleSaveWithoutCutout = async () => {
+    if (!originalEncoded || saving) return;
+    bgAbortRef.current?.abort();
+    setRemoveBg(false);
+    setProcessingState("idle");
+    setProgress(null);
+    await saveItem(originalEncoded);
   };
 
   return (
@@ -367,19 +395,25 @@ export function PhotoProcessorModal({
 
         <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
           {/* Preview column */}
-          <div className="space-y-3 md:col-span-5">
-            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-[10px] border border-[#EAEAEA] bg-[#F5F5F5]">
+          <div className="space-y-2.5 md:col-span-5 md:space-y-3">
+            <div className="relative h-44 w-full overflow-hidden rounded-[10px] border border-[#EAEAEA] bg-[#F5F5F5] md:h-auto md:aspect-[3/4]">
               {activePreview ? (
                 <img
                   src={activePreview.dataUrl}
                   alt="Vista previa de la prenda"
-                  className="h-full w-full object-contain p-3"
+                  className="h-full w-full object-contain p-2.5 md:p-3"
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-[12px] text-[#767676]">
                   Preparando vista previa…
                 </div>
               )}
+
+              {removeBg && cutoutEncoded && processingState === "idle" ? (
+                <span className="absolute left-2.5 top-2.5 rounded-full border border-[#2B9A66]/30 bg-[#F2FBF6] px-2.5 py-0.5 text-[11px] font-medium text-[#1E7A4E]">
+                  Fondo recortado
+                </span>
+              ) : null}
 
               {processingState !== "idle" ? (
                 <div className="absolute inset-x-3 bottom-3 rounded-[10px] border border-[#EAEAEA] bg-white/95 p-3 backdrop-blur-sm">
@@ -718,7 +752,7 @@ export function PhotoProcessorModal({
               </p>
             ) : null}
 
-            <div className="flex items-center justify-end gap-2.5 border-t border-[#EAEAEA] pt-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#EAEAEA] pt-3">
               <button
                 type="button"
                 disabled={saving}
@@ -727,6 +761,15 @@ export function PhotoProcessorModal({
               >
                 Cancelar
               </button>
+              {removeBg && !cutoutEncoded && originalEncoded && !saving ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSaveWithoutCutout()}
+                  className="rounded-full border border-[#111111] bg-white px-4 py-2 text-[13px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5]"
+                >
+                  Guardar sin recorte
+                </button>
+              ) : null}
               <button
                 type="submit"
                 disabled={!canSave}
@@ -734,9 +777,13 @@ export function PhotoProcessorModal({
               >
                 {saving
                   ? "Guardando…"
-                  : target === "armario"
-                    ? "Guardar en Mi Armario"
-                    : "Guardar en Compras"}
+                  : processingState === "scaling"
+                    ? "Preparando foto…"
+                    : removeBg && !cutoutEncoded
+                      ? "Recortando fondo…"
+                      : target === "armario"
+                        ? "Guardar en Mi Armario"
+                        : "Guardar en Compras"}
               </button>
             </div>
           </div>
