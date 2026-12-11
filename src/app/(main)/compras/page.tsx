@@ -130,10 +130,11 @@ export default function ComprasPage() {
 
   const currencyFormatter = useMemo(
     () =>
-      new Intl.NumberFormat("es-MX", {
+      new Intl.NumberFormat("en-US", {
         style: "currency",
-        currency: "MXN",
-        maximumFractionDigits: 0,
+        currency: "USD",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
       }),
     []
   );
