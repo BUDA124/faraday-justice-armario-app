@@ -1,4 +1,4 @@
-const SHELL_CACHE = "armario-compras-shell-v5";
+const SHELL_CACHE = "armario-compras-shell-v6";
 const AI_CACHE = "armario-ai-models-v2";
 const ALLOWED_CACHES = new Set([SHELL_CACHE, AI_CACHE]);
 const APP_SHELL_URLS = ["/", "/armario", "/compras", "/planificador", "/login"];
