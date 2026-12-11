@@ -15,6 +15,7 @@ import {
 } from "@/lib/firebase/shopping";
 import { createWardrobeItemWithImage } from "@/lib/firebase/wardrobe";
 import {
+  prewarmBgRemoval,
   removeGarmentBackground,
   type BgRemovalProgress,
 } from "@/lib/image/bgRemoval";
@@ -64,6 +65,7 @@ export function PhotoProcessorModal({
   const [fallbackWarning, setFallbackWarning] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [queuedSave, setQueuedSave] = useState(false);
 
   // Domain fields
   const [category, setCategory] = useState<CategoryId>("superiores");
@@ -113,6 +115,10 @@ export function PhotoProcessorModal({
     setSelectedNeedId(preset?.needId ?? null);
     setErrorMessage(null);
     setFallbackWarning(null);
+    setQueuedSave(false);
+    if (target === "armario") {
+      prewarmBgRemoval();
+    }
   }, [open, file, target, preset]);
 
   // Open/close native <dialog>
@@ -269,12 +275,12 @@ export function PhotoProcessorModal({
     ? (cutoutEncoded ?? originalEncoded)
     : originalEncoded;
 
-  const isBusy = processingState !== "idle" || saving;
-  const canSave =
-    Boolean(activePreview) &&
-    processingState === "idle" &&
+  const isCutoutPending = removeBg && !cutoutEncoded;
+  const canSubmit =
+    Boolean(originalEncoded) &&
+    processingState !== "scaling" &&
     !saving &&
-    (!removeBg || Boolean(cutoutEncoded));
+    !queuedSave;
 
   const toggleOccasion = (id: string) => {
     setOccasions((prev) =>
@@ -291,6 +297,7 @@ export function PhotoProcessorModal({
   const handleReplacePhoto = (event: React.ChangeEvent<HTMLInputElement>) => {
     const nextFile = event.target.files?.[0];
     if (!nextFile) return;
+    setQueuedSave(false);
     setActiveFile(nextFile);
     event.target.value = "";
   };
@@ -340,14 +347,47 @@ export function PhotoProcessorModal({
     }
   };
 
+  const saveItemRef = useRef(saveItem);
+  saveItemRef.current = saveItem;
+
+  // Auto-save as soon as background cutout completes if the user already tapped Save
+  useEffect(() => {
+    if (!queuedSave || saving) return;
+
+    if (removeBg && cutoutEncoded && processingState === "idle") {
+      setQueuedSave(false);
+      void saveItemRef.current(cutoutEncoded);
+      return;
+    }
+
+    if (!removeBg && originalEncoded && processingState === "idle") {
+      setQueuedSave(false);
+      void saveItemRef.current(originalEncoded);
+    }
+  }, [
+    queuedSave,
+    saving,
+    removeBg,
+    cutoutEncoded,
+    originalEncoded,
+    processingState,
+  ]);
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!activePreview || !canSave) return;
-    await saveItem(activePreview);
+    if (!canSubmit || !originalEncoded) return;
+
+    if (isCutoutPending) {
+      setQueuedSave(true);
+      return;
+    }
+
+    await saveItem(activePreview ?? originalEncoded);
   };
 
   const handleSaveWithoutCutout = async () => {
     if (!originalEncoded || saving) return;
+    setQueuedSave(false);
     bgAbortRef.current?.abort();
     setRemoveBg(false);
     setProcessingState("idle");
@@ -459,7 +499,10 @@ export function PhotoProcessorModal({
                 {...({ switch: "" } as Record<string, string>)}
                 checked={removeBg}
                 disabled={processingState === "scaling" || saving}
-                onChange={(e) => setRemoveBg(e.target.checked)}
+                onChange={(e) => {
+                  setQueuedSave(false);
+                  setRemoveBg(e.target.checked);
+                }}
                 className="h-4 w-4 cursor-pointer accent-[#111111]"
               />
             </div>
@@ -467,7 +510,7 @@ export function PhotoProcessorModal({
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#767676]">
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={saving}
                 onClick={() => replaceInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 font-medium text-[#111111] underline-offset-4 hover:underline disabled:opacity-40"
               >
@@ -761,7 +804,7 @@ export function PhotoProcessorModal({
               >
                 Cancelar
               </button>
-              {removeBg && !cutoutEncoded && originalEncoded && !saving ? (
+              {isCutoutPending && originalEncoded && !saving ? (
                 <button
                   type="button"
                   onClick={() => void handleSaveWithoutCutout()}
@@ -772,15 +815,15 @@ export function PhotoProcessorModal({
               ) : null}
               <button
                 type="submit"
-                disabled={!canSave}
+                disabled={!canSubmit}
                 className="rounded-full bg-[#111111] px-5 py-2 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {saving
                   ? "Guardando…"
-                  : processingState === "scaling"
-                    ? "Preparando foto…"
-                    : removeBg && !cutoutEncoded
-                      ? "Recortando fondo…"
+                  : queuedSave
+                    ? "Terminando recorte y guardando…"
+                    : processingState === "scaling"
+                      ? "Preparando foto…"
                       : target === "armario"
                         ? "Guardar en Mi Armario"
                         : "Guardar en Compras"}

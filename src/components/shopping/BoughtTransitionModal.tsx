@@ -15,6 +15,7 @@ import {
   getCategoryById,
 } from "@/lib/constants/categories";
 import {
+  prewarmBgRemoval,
   removeGarmentBackground,
   type BgRemovalProgress,
 } from "@/lib/image/bgRemoval";
@@ -118,6 +119,7 @@ export function BoughtTransitionModal({
     setMarkNeedCovered(Boolean(linkedNeed && !linkedNeed.isFulfilled));
     setSubmitting(false);
     setErrorMessage(null);
+    prewarmBgRemoval();
   }, [reference, linkedNeed]);
 
   useEffect(() => {

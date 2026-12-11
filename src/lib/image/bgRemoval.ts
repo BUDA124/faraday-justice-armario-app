@@ -14,16 +14,201 @@ export interface BgRemovalResult {
 export interface BgRemovalOptions {
   onProgress?: (progress: BgRemovalProgress) => void;
   signal?: AbortSignal;
-  inactivityTimeoutMs?: number;
+}
+
+type WorkerInboundMessage =
+  | { type: "progress"; id: number; progress: BgRemovalProgress }
+  | { type: "result"; id: number; blob: Blob }
+  | { type: "error"; id: number; message: string };
+
+interface ActiveJob {
+  onProgress?: (progress: BgRemovalProgress) => void;
+  resolve: (res: BgRemovalResult) => void;
+  reject: (err: Error) => void;
+  fallbackBlob: Blob;
 }
 
 let nextJobId = 1;
+let sharedWorker: Worker | null = null;
+const pendingJobs = new Map<number, ActiveJob>();
+let lastServerPrewarmAt = 0;
 
-function runInWorker(
+function resetSharedWorker(reason?: Error): void {
+  if (sharedWorker) {
+    sharedWorker.terminate();
+    sharedWorker = null;
+  }
+  if (reason && pendingJobs.size > 0) {
+    const entries = Array.from(pendingJobs.values());
+    pendingJobs.clear();
+    for (const job of entries) {
+      job.reject(reason);
+    }
+  } else {
+    pendingJobs.clear();
+  }
+}
+
+function getOrCreateWorker(): Worker {
+  if (!sharedWorker) {
+    const worker = new Worker(
+      new URL("./bgRemoval.worker.ts", import.meta.url)
+    );
+
+    worker.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
+      const msg = event.data;
+      if (!msg || typeof msg.id !== "number") return;
+      const job = pendingJobs.get(msg.id);
+      if (!job) return;
+
+      if (msg.type === "progress") {
+        job.onProgress?.(msg.progress);
+        return;
+      }
+
+      if (msg.type === "result") {
+        pendingJobs.delete(msg.id);
+        job.resolve({
+          blob: msg.blob,
+          didRemoveBg: true,
+          fallbackWarning: null,
+        });
+        return;
+      }
+
+      if (msg.type === "error") {
+        pendingJobs.delete(msg.id);
+        job.reject(new Error(msg.message));
+      }
+    };
+
+    worker.onerror = (err) => {
+      resetSharedWorker(
+        new Error(
+          err.message || "El worker de recorte de fondo encontró un error."
+        )
+      );
+    };
+
+    sharedWorker = worker;
+  }
+  return sharedWorker;
+}
+
+/**
+ * Pre-warms the server endpoint (when online) or the persistent local Web Worker
+ * (when offline) as soon as the user opens the photo selector, shaving off cold-start time.
+ */
+export function prewarmBgRemoval(): void {
+  if (typeof window === "undefined") return;
+
+  const isOnline =
+    typeof navigator === "undefined" || navigator.onLine !== false;
+
+  if (isOnline) {
+    const now = Date.now();
+    if (now - lastServerPrewarmAt > 45_000) {
+      lastServerPrewarmAt = now;
+      fetch("/api/remove-bg", { method: "GET", cache: "no-store" }).catch(
+        () => {
+          // Non-blocking warmup
+        }
+      );
+    }
+    return;
+  }
+
+  if (
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined"
+  ) {
+    try {
+      const worker = getOrCreateWorker();
+      worker.postMessage({ type: "warmup" });
+    } catch {
+      // Ignore warmup failures
+    }
+  }
+}
+
+async function tryServerCutout(
+  preScaledBlob: Blob,
+  options: BgRemovalOptions
+): Promise<Blob | null> {
+  const { onProgress, signal } = options;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return null;
+  }
+
+  onProgress?.({
+    phase: "processing",
+    percent: 25,
+    label: "Recortando fondo…",
+  });
+
+  const timeoutController = new AbortController();
+  const timeoutId = setTimeout(() => timeoutController.abort(), 25_000);
+  const onCallerAbort = () => timeoutController.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+  // Smooth optimistic progress while server responds (~1-2s)
+  let pct = 25;
+  const progressTicker = setInterval(() => {
+    pct = Math.min(88, pct + 12);
+    onProgress?.({
+      phase: "processing",
+      percent: pct,
+      label: "Recortando fondo…",
+    });
+  }, 350);
+
+  try {
+    const response = await fetch("/api/remove-bg", {
+      method: "POST",
+      headers: {
+        "Content-Type": preScaledBlob.type || "image/webp",
+      },
+      body: preScaledBlob,
+      signal: timeoutController.signal,
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("image/")) {
+      return null;
+    }
+
+    const cutoutBlob = await response.blob();
+    if (cutoutBlob.size === 0) {
+      return null;
+    }
+
+    onProgress?.({
+      phase: "processing",
+      percent: 100,
+      label: "Fondo recortado",
+    });
+    return cutoutBlob;
+  } catch {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return null;
+  } finally {
+    clearInterval(progressTicker);
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
+function runInPersistentWorker(
   preScaledBlob: Blob,
   options: BgRemovalOptions
 ): Promise<BgRemovalResult> {
-  const { onProgress, signal, inactivityTimeoutMs = 35_000 } = options;
+  const { onProgress, signal } = options;
 
   if (signal?.aborted) {
     return Promise.resolve({
@@ -36,40 +221,34 @@ function runInWorker(
 
   return new Promise<BgRemovalResult>((resolve, reject) => {
     const jobId = nextJobId++;
-    const worker = new Worker(
-      new URL("./bgRemoval.worker.ts", import.meta.url)
-    );
+    let worker: Worker;
+    try {
+      worker = getOrCreateWorker();
+    } catch (err) {
+      reject(
+        err instanceof Error
+          ? err
+          : new Error("No se pudo iniciar el worker local.")
+      );
+      return;
+    }
 
-    let settled = false;
-    let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (inactivityTimer) {
-        clearTimeout(inactivityTimer);
-        inactivityTimer = null;
-      }
+    // Generous 120s hard safety limit (never prematurely kills normal mobile inference)
+    const hardTimeoutId = setTimeout(() => {
+      if (!pendingJobs.has(jobId)) return;
+      pendingJobs.delete(jobId);
       signal?.removeEventListener("abort", handleAbort);
-      worker.terminate();
-    };
-
-    const resetTimer = () => {
-      if (inactivityTimer) clearTimeout(inactivityTimer);
-      inactivityTimer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(
-          new Error(
-            "El recorte automático tardó demasiado en responder en este dispositivo."
-          )
-        );
-      }, inactivityTimeoutMs);
-    };
+      resetSharedWorker();
+      reject(new Error("Tiempo agotado procesando el recorte local."));
+    }, 120_000);
 
     const handleAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
+      clearTimeout(hardTimeoutId);
+      const wasActive = pendingJobs.delete(jobId);
+      // Terminate busy worker immediately to free mobile CPU/RAM when user cancels
+      if (wasActive && pendingJobs.size === 0) {
+        resetSharedWorker();
+      }
       resolve({
         blob: preScaledBlob,
         didRemoveBg: false,
@@ -79,103 +258,30 @@ function runInWorker(
     };
 
     signal?.addEventListener("abort", handleAbort, { once: true });
-    resetTimer();
 
-    worker.onmessage = (
-      event: MessageEvent<
-        | { type: "progress"; id: number; progress: BgRemovalProgress }
-        | { type: "result"; id: number; blob: Blob }
-        | { type: "error"; id: number; message: string }
-      >
-    ) => {
-      const msg = event.data;
-      if (!msg || msg.id !== jobId || settled) return;
+    pendingJobs.set(jobId, {
+      onProgress,
+      fallbackBlob: preScaledBlob,
+      resolve: (res) => {
+        clearTimeout(hardTimeoutId);
+        signal?.removeEventListener("abort", handleAbort);
+        resolve(res);
+      },
+      reject: (err) => {
+        clearTimeout(hardTimeoutId);
+        signal?.removeEventListener("abort", handleAbort);
+        reject(err);
+      },
+    });
 
-      if (msg.type === "progress") {
-        resetTimer();
-        onProgress?.(msg.progress);
-        return;
-      }
-
-      if (msg.type === "result") {
-        settled = true;
-        cleanup();
-        resolve({
-          blob: msg.blob,
-          didRemoveBg: true,
-          fallbackWarning: null,
-        });
-        return;
-      }
-
-      if (msg.type === "error") {
-        settled = true;
-        cleanup();
-        reject(new Error(msg.message));
-      }
-    };
-
-    worker.onerror = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(
-        new Error(
-          err.message || "El worker de recorte de fondo encontró un error."
-        )
-      );
-    };
-
-    worker.postMessage({ id: jobId, blob: preScaledBlob });
+    worker.postMessage({ type: "cutout", id: jobId, blob: preScaledBlob });
   });
-}
-
-async function runOnMainThreadFallback(
-  preScaledBlob: Blob,
-  onProgress?: (progress: BgRemovalProgress) => void
-): Promise<BgRemovalResult> {
-  onProgress?.({
-    phase: "downloading",
-    percent: 5,
-    label: "Preparando modelo IA local…",
-  });
-
-  const { removeBackground } = await import("@imgly/background-removal");
-
-  const resultBlob = await removeBackground(preScaledBlob, {
-    model: "isnet_quint8",
-    device: "cpu",
-    proxyToWorker: false,
-    output: {
-      format: "image/webp",
-      quality: 0.9,
-    },
-    progress: (key: string, current: number, total: number) => {
-      const isFetch = key.startsWith("fetch:");
-      const ratio =
-        total > 0 ? Math.min(1, Math.max(0, current / total)) : 0;
-      const percent = Math.round(ratio * 100);
-      onProgress?.({
-        phase: isFetch ? "downloading" : "processing",
-        percent,
-        label: isFetch
-          ? "Descargando modelo IA local (solo la 1.ª vez)…"
-          : "Recortando fondo de la prenda…",
-      });
-    },
-  });
-
-  return {
-    blob: resultBlob,
-    didRemoveBg: true,
-    fallbackWarning: null,
-  };
 }
 
 /**
- * Runs on-device background removal inside a dedicated Web Worker using quantized ISNet
- * (~44 MB, cached in browser) so the mobile UI thread never freezes.
- * Falls back gracefully to the pre-scaled original image on memory, timeout, or network errors.
+ * Dual-engine garment background removal:
+ * 1. Primary (online): Fast Vercel server API (/api/remove-bg) — 0 MB download on mobile, ~1-2s.
+ * 2. Fallback (offline or server unavailable): Persistent Web Worker running compact U2NetP (4.5 MB).
  */
 export async function removeGarmentBackground(
   preScaledBlob: Blob,
@@ -188,14 +294,18 @@ export async function removeGarmentBackground(
       ? { onProgress: onProgressOrOptions }
       : (onProgressOrOptions ?? {});
 
+  if (options.signal?.aborted) {
+    return {
+      blob: preScaledBlob,
+      didRemoveBg: false,
+      fallbackWarning: null,
+      cancelled: true,
+    };
+  }
+
   try {
-    const canUseWorker =
-      typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined";
-
-    if (canUseWorker) {
-      return await runInWorker(preScaledBlob, options);
-    }
-
+    // Tier 1: Fast server cutout (0 MB model download on phone)
+    const serverCutout = await tryServerCutout(preScaledBlob, options);
     if (options.signal?.aborted) {
       return {
         blob: preScaledBlob,
@@ -204,8 +314,25 @@ export async function removeGarmentBackground(
         cancelled: true,
       };
     }
+    if (serverCutout) {
+      return {
+        blob: serverCutout,
+        didRemoveBg: true,
+        fallbackWarning: null,
+      };
+    }
 
-    return await runOnMainThreadFallback(preScaledBlob, options.onProgress);
+    // Tier 2: Persistent local Web Worker fallback (works 100% offline)
+    const canUseWorker =
+      typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined";
+
+    if (!canUseWorker) {
+      throw new Error(
+        "Este navegador no soporta recorte local sin conexión."
+      );
+    }
+
+    return await runInPersistentWorker(preScaledBlob, options);
   } catch (error) {
     if (options.signal?.aborted) {
       return {
@@ -220,7 +347,7 @@ export async function removeGarmentBackground(
       blob: preScaledBlob,
       didRemoveBg: false,
       fallbackWarning:
-        "No fue posible recortar el fondo automáticamente (memoria, tiempo o conexión). Se usará la imagen original optimizada.",
+        "No fue posible recortar el fondo automáticamente. Se usará la imagen original optimizada.",
     };
   }
 }

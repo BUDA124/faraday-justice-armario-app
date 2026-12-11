@@ -1,5 +1,5 @@
-const SHELL_CACHE = "armario-compras-shell-v3";
-const AI_CACHE = "armario-ai-models-v1";
+const SHELL_CACHE = "armario-compras-shell-v4";
+const AI_CACHE = "armario-ai-models-v2";
 const ALLOWED_CACHES = new Set([SHELL_CACHE, AI_CACHE]);
 const APP_SHELL_URLS = ["/", "/armario", "/compras", "/planificador", "/login"];
 
@@ -29,15 +29,14 @@ self.addEventListener("activate", (event) => {
 
 function isAiModelAsset(url) {
   if (
-    url.hostname.includes("staticimgly.com") ||
-    url.href.includes("background-removal-data")
+    url.pathname.startsWith("/models/") ||
+    url.pathname.startsWith("/ort/") ||
+    url.pathname.endsWith(".onnx") ||
+    url.pathname.endsWith(".wasm")
   ) {
     return true;
   }
-  return (
-    url.pathname.endsWith(".onnx") ||
-    url.pathname.endsWith(".wasm")
-  );
+  return false;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -45,26 +44,25 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.startsWith("/_next/webpack-hmr")) return;
 
-  // Cache ONNX / WASM assets for offline on-device background removal
-  if (url.origin !== self.location.origin) {
-    if (isAiModelAsset(url)) {
-      event.respondWith(
-        caches.open(AI_CACHE).then(async (cache) => {
-          const cached = await cache.match(request);
-          if (cached) return cached;
-          const response = await fetch(request);
-          if (response && response.ok) {
-            cache.put(request, response.clone());
-          }
-          return response;
-        })
-      );
-    }
+  // Cache compact ONNX model & ORT WASM runtime for offline background removal
+  if (isAiModelAsset(url)) {
+    event.respondWith(
+      caches.open(AI_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response && response.ok) {
+          cache.put(request, response.clone());
+        }
+        return response;
+      })
+    );
     return;
   }
-
-  if (url.pathname.startsWith("/_next/webpack-hmr")) return;
 
   // Navigation & RSC payloads: Network-first with offline cache fallback
   const isRscRequest =

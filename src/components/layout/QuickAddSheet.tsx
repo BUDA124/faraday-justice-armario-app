@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Camera, ImagePlus, Shirt, ShoppingBag, X } from "lucide-react";
+import { prewarmBgRemoval } from "@/lib/image/bgRemoval";
 
 export type QuickAddTarget = "armario" | "compras";
 
@@ -28,6 +29,9 @@ export function QuickAddSheet({
 
   useEffect(() => {
     setSelectedTarget(defaultTarget);
+    if (open && defaultTarget !== "compras") {
+      prewarmBgRemoval();
+    }
   }, [defaultTarget, open]);
 
   useEffect(() => {
