@@ -1,0 +1,363 @@
+rules_version = '2';
+
+// ============================================================================
+// Assumed Data Model
+// ============================================================================
+//
+// Personal Wardrobe & Shopping PWA (Firebase Auth + Cloud Firestore only,
+// no Firebase Storage). All user data is strictly isolated under /users/{uid}/.
+// The /users/{uid} root document itself is not used and is denied by default.
+//
+// Collection: users/{uid}/wardrobeItems/{itemId}
+// Document ID: Auto-generated or client-generated itemId
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - imageId: string (required, 1..128 chars)
+//   - category: string (required, enum: 'superiores' | 'inferiores' | 'calzado' | 'accesorios')
+//   - subcategory: string (required, 1..60 chars)
+//   - status: string (required, enum: 'disponible' | 'lavanderia' | 'prestada')
+//   - loanedTo: string | null (optional, <= 500 chars)
+//   - occasions: list (required, <= 20 items)
+//   - color: string | null (optional, <= 500 chars)
+//   - brand: string | null (optional, <= 500 chars)
+//   - size: string | null (optional, <= 500 chars)
+//   - store: string | null (optional, <= 500 chars)
+//   - purchasePrice: number | null (optional, int or float >= 0)
+//   - notes: string | null (optional, <= 1000 chars)
+//   - purchasedFromRefId: string | null (optional, <= 500 chars)
+//   - createdAt: timestamp (optional, immutable once set)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/outfits/{outfitId}
+// Document ID: Auto-generated or client-generated outfitId
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - name: string (required, 1..100 chars)
+//   - itemIds: list (required, <= 30 items)
+//   - occasions: list (required, <= 20 items)
+//   - notes: string | null (optional, <= 1000 chars)
+//   - createdAt: timestamp (optional, immutable once set)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/weeklyPlans/{planId}
+// Document ID: e.g. 'current'
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - days: map (required, <= 7 entries)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/trips/{tripId}
+// Document ID: Auto-generated or client-generated tripId
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - name: string (required, 1..100 chars)
+//   - daysCount: int (required, 1..365)
+//   - items: list (required, <= 200 items)
+//   - status: string (required, enum: 'active' | 'archived')
+//   - createdAt: timestamp (optional, immutable once set)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/shoppingNeeds/{needId}
+// Document ID: Auto-generated or client-generated needId
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - category: string (required, enum: 'superiores' | 'inferiores' | 'calzado' | 'accesorios')
+//   - subcategory: string | null (optional, <= 60 chars)
+//   - title: string (required, 1..120 chars)
+//   - priority: string (required, enum: 'alta' | 'media' | 'baja')
+//   - isFulfilled: bool (required)
+//   - createdAt: timestamp (optional, immutable once set)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/shoppingReferences/{refId}
+// Document ID: Auto-generated or client-generated refId
+// Fields:
+//   - id: string (optional, 1..128 chars, immutable once set)
+//   - imageId: string (required, 1..128 chars)
+//   - category: string (required, enum: 'superiores' | 'inferiores' | 'calzado' | 'accesorios')
+//   - subcategory: string (required, 1..60 chars)
+//   - estimatedBudget: number (required, int or float >= 0)
+//   - priority: string (required, enum: 'alta' | 'media' | 'baja')
+//   - searchNotes: string (required, <= 1000 chars)
+//   - needId: string | null (optional, <= 128 chars)
+//   - createdAt: timestamp (optional, immutable once set)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: users/{uid}/images/{imageId}
+// Document ID: Auto-generated or client-generated imageId (immutable documents)
+// Fields:
+//   - id: string (optional, 1..128 chars)
+//   - dataUrl: string (required, starts with 'data:image/webp;base64,', size < 400000)
+//   - width: int (required, 1..2000)
+//   - height: int (required, 1..2000)
+//   - sizeBytes: int (required, 1..350000)
+//   - createdAt: timestamp (optional)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidOptionalId(data) {
+      return !('id' in data) || validStringLength(data.id, 1, 128);
+    }
+
+    function isValidNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidNonNegativeNumber(value) {
+      return (value is int || value is float) && value >= 0;
+    }
+
+    function isValidNullableNonNegativeNumber(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidNonNegativeNumber(data[field]);
+    }
+
+    function isValidList(value, maxSize) {
+      return value is list && value.size() <= maxSize;
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    function isValidCategory(category) {
+      return category in ['superiores', 'inferiores', 'calzado', 'accesorios'];
+    }
+
+    function isValidPriority(priority) {
+      return priority in ['alta', 'media', 'baja'];
+    }
+
+    // ========================================================================
+    // Domain Validators (Used on both create and update)
+    // ========================================================================
+
+    function isValidWardrobeItem(data) {
+      return hasRequiredFields(data, ['category', 'subcategory', 'status', 'occasions', 'imageId']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'imageId', 'category', 'subcategory', 'status', 'loanedTo',
+               'occasions', 'color', 'brand', 'size', 'store', 'purchasePrice',
+               'notes', 'purchasedFromRefId', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             isValidCategory(data.category) &&
+             validStringLength(data.subcategory, 1, 60) &&
+             data.status in ['disponible', 'lavanderia', 'prestada'] &&
+             isValidList(data.occasions, 20) &&
+             validStringLength(data.imageId, 1, 128) &&
+             isValidNullableString(data, 'loanedTo', 500) &&
+             isValidNullableString(data, 'color', 500) &&
+             isValidNullableString(data, 'brand', 500) &&
+             isValidNullableString(data, 'size', 500) &&
+             isValidNullableString(data, 'store', 500) &&
+             isValidNullableNonNegativeNumber(data, 'purchasePrice') &&
+             isValidNullableString(data, 'notes', 1000) &&
+             isValidNullableString(data, 'purchasedFromRefId', 500) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidOutfit(data) {
+      return hasRequiredFields(data, ['name', 'itemIds', 'occasions']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'name', 'itemIds', 'occasions', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             validStringLength(data.name, 1, 100) &&
+             isValidList(data.itemIds, 30) &&
+             isValidList(data.occasions, 20) &&
+             isValidNullableString(data, 'notes', 1000) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidWeeklyPlan(data) {
+      return hasRequiredFields(data, ['days']) &&
+             hasOnlyAllowedFields(data, ['id', 'days', 'updatedAt']) &&
+             isValidOptionalId(data) &&
+             data.days is map &&
+             data.days.size() <= 7 &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidTrip(data) {
+      return hasRequiredFields(data, ['name', 'daysCount', 'items', 'status']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'name', 'daysCount', 'items', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             validStringLength(data.name, 1, 100) &&
+             data.daysCount is int &&
+             data.daysCount >= 1 &&
+             data.daysCount <= 365 &&
+             isValidList(data.items, 200) &&
+             data.status in ['active', 'archived'] &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidShoppingNeed(data) {
+      return hasRequiredFields(data, ['category', 'title', 'priority', 'isFulfilled']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'category', 'subcategory', 'title', 'priority',
+               'isFulfilled', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             isValidCategory(data.category) &&
+             isValidNullableString(data, 'subcategory', 60) &&
+             validStringLength(data.title, 1, 120) &&
+             isValidPriority(data.priority) &&
+             data.isFulfilled is bool &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidShoppingReference(data) {
+      return hasRequiredFields(data, [
+               'imageId', 'category', 'subcategory', 'estimatedBudget',
+               'priority', 'searchNotes'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'imageId', 'category', 'subcategory', 'estimatedBudget',
+               'priority', 'searchNotes', 'needId', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             validStringLength(data.imageId, 1, 128) &&
+             isValidCategory(data.category) &&
+             validStringLength(data.subcategory, 1, 60) &&
+             isValidNonNegativeNumber(data.estimatedBudget) &&
+             isValidPriority(data.priority) &&
+             data.searchNotes is string &&
+             data.searchNotes.size() <= 1000 &&
+             isValidNullableString(data, 'needId', 128) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidImage(data) {
+      return hasRequiredFields(data, ['dataUrl', 'width', 'height', 'sizeBytes']) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'dataUrl', 'width', 'height', 'sizeBytes', 'createdAt'
+             ]) &&
+             isValidOptionalId(data) &&
+             data.dataUrl is string &&
+             data.dataUrl.size() < 400000 &&
+             data.dataUrl.matches('^data:image/webp;base64,.*') &&
+             data.width is int && data.width >= 1 && data.width <= 2000 &&
+             data.height is int && data.height >= 1 && data.height <= 2000 &&
+             data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 350000 &&
+             isValidOptionalTimestamp(data, 'createdAt');
+    }
+
+    // ========================================================================
+    // User-Scoped Collections (Strict Owner-Only Isolation)
+    // ========================================================================
+
+    match /users/{uid} {
+      allow read, write: if false;
+
+      match /wardrobeItems/{itemId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidWardrobeItem(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidWardrobeItem(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /outfits/{outfitId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidOutfit(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidOutfit(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /weeklyPlans/{planId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidWeeklyPlan(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidWeeklyPlan(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /trips/{tripId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidTrip(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidTrip(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /shoppingNeeds/{needId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidShoppingNeed(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidShoppingNeed(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /shoppingReferences/{refId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidShoppingReference(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidShoppingReference(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      match /images/{imageId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidImage(request.resource.data);
+        allow update: if false;
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // ========================================================================
+    // Default Deny All Other Paths
+    // ========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
